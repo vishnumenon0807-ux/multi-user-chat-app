@@ -2,52 +2,190 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>WebSocket echo</title>
+  <title>WebSocket chat</title>
+  <style>
+    body { font-family: sans-serif; max-width: 700px; margin: 20px auto; padding: 0 16px; }
+    #chat { display: none; }
+    #main { display: flex; gap: 20px; }
+    #log { flex: 1; list-style: none; margin: 0; padding: 8px; height: 320px; overflow-y: auto; border: 1px solid #ccc; }
+    #log .system { color: #777; font-style: italic; }
+    #log .time { color: #999; font-size: 0.8em; margin-right: 6px; }
+    #online { width: 150px; }
+    #typing { color: #777; height: 1.2em; font-size: 0.9em; margin: 6px 0; }
+    #join-error { color: #c00; }
+  </style>
 </head>
 <body>
   <p>Status: <span id="status">connecting...</span></p>
 
-  <form id="form">
-    <input id="input" autocomplete="off" placeholder="Type a message">
-    <button>Send</button>
+  <form id="join-form">
+    <input id="name" autocomplete="off" placeholder="Your name" maxlength="20">
+    <button>Join</button>
+    <p id="join-error"></p>
   </form>
 
-  <ul id="log"></ul>
+  <div id="chat">
+    <div id="main">
+      <ul id="log"></ul>
+      <div id="online">
+        <strong>Online</strong>
+        <ul id="users"></ul>
+      </div>
+    </div>
+    <div id="typing"></div>
+    <form id="msg-form">
+      <input id="msg" autocomplete="off" placeholder="Type a message">
+      <button>Send</button>
+    </form>
+  </div>
 
   <script>
-    const status = document.getElementById("status");
-    const log = document.getElementById("log");
-    const form = document.getElementById("form");
-    const input = document.getElementById("input");
-
-    // Same host and port as the page, but ws:// instead of http://
+    const $ = (id) => document.getElementById(id);
     const ws = new WebSocket(`ws://${location.host}`);
 
+    let myName = null;         // set once the server confirms the join
+    const typers = new Set();  // names of people currently typing
+
+    function send(msg) {
+      ws.send(JSON.stringify(msg));
+    }
+
     ws.addEventListener("open", () => {
-      status.textContent = "connected";
+      $("status").textContent = "connected";
     });
 
     ws.addEventListener("close", (e) => {
-      status.textContent = `disconnected (code ${e.code})`;
+      $("status").textContent = `disconnected (code ${e.code})`;
     });
 
+    // Every message from the server is JSON with a "type" field
     ws.addEventListener("message", (e) => {
-      addLine(e.data);
+      const msg = JSON.parse(e.data);
+
+      switch (msg.type) {
+        case "joined":
+          myName = msg.name;
+          $("join-form").style.display = "none";
+          $("chat").style.display = "block";
+          $("msg").focus();
+          break;
+
+        case "chat":
+          typers.delete(msg.from);
+          renderTyping();
+          addLine(msg.from, msg.text, msg.time);
+          break;
+
+        case "system":
+          addSystem(msg.text);
+          break;
+
+        case "users":
+          renderUsers(msg.users);
+          break;
+
+        case "typing":
+          if (msg.typing) typers.add(msg.from);
+          else typers.delete(msg.from);
+          renderTyping();
+          break;
+
+        case "error":
+          if (myName) addSystem("Error: " + msg.text);
+          else $("join-error").textContent = msg.text;
+          break;
+      }
     });
 
-    form.addEventListener("submit", (e) => {
+    // ---------- Joining ----------
+    $("join-form").addEventListener("submit", (e) => {
       e.preventDefault();
-      if (!input.value) return;
-      ws.send(input.value);
-      addLine("you: " + input.value);
-      input.value = "";
+      const name = $("name").value.trim();
+      if (!name) return;
+      $("join-error").textContent = "";
+      send({ type: "join", name });
+      // Don't switch screens yet: wait for the server's "joined" reply
     });
 
-    function addLine(text) {
+    // ---------- Typing indicator ----------
+    let typingTimer = null;
+    let amTyping = false;
+
+    $("msg").addEventListener("input", () => {
+      if (!amTyping) {
+        amTyping = true;
+        send({ type: "typing", typing: true });
+      }
+      // Restart the countdown on every keystroke; 1.5 s of no typing = stopped
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(stopTyping, 1500);
+    });
+
+    function stopTyping() {
+      clearTimeout(typingTimer);
+      if (amTyping) {
+        amTyping = false;
+        send({ type: "typing", typing: false });
+      }
+    }
+
+    // ---------- Sending ----------
+    $("msg-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const text = $("msg").value.trim();
+      if (!text) return;
+      stopTyping();
+      send({ type: "chat", text });
+      addLine("you", text, Date.now());
+      $("msg").value = "";
+    });
+
+    // ---------- Rendering ----------
+    function addLine(from, text, time) {
       const li = document.createElement("li");
-      // textContent, not innerHTML, so a message can't inject HTML into the page
+
+      const t = document.createElement("span");
+      t.className = "time";
+      t.textContent = new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+      const who = document.createElement("strong");
+      who.textContent = from + ": ";
+
+      // append() turns a plain string into a text node, so the message can't inject HTML
+      li.append(t, who, text);
+      appendToLog(li);
+    }
+
+    function addSystem(text) {
+      const li = document.createElement("li");
+      li.className = "system";
       li.textContent = text;
+      appendToLog(li);
+    }
+
+    function appendToLog(li) {
+      const log = $("log");
       log.appendChild(li);
+      log.scrollTop = log.scrollHeight; // keep the newest message in view
+    }
+
+    function renderUsers(users) {
+      const ul = $("users");
+      ul.innerHTML = "";
+      for (const name of users) {
+        const li = document.createElement("li");
+        li.textContent = name === myName ? `${name} (you)` : name;
+        ul.appendChild(li);
+      }
+    }
+
+    function renderTyping() {
+      const names = [...typers];
+      let text = "";
+      if (names.length === 1) text = `${names[0]} is typing...`;
+      else if (names.length === 2) text = `${names[0]} and ${names[1]} are typing...`;
+      else if (names.length > 2) text = "Several people are typing...";
+      $("typing").textContent = text;
     }
   </script>
 </body>

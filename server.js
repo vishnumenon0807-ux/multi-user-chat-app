@@ -1,30 +1,33 @@
-// Stage 1: echo server
-// Express serves the page; the WebSocket server shares the same HTTP server and port.
+// Stage 2: broadcast
 const express = require("express");
 const http = require("http");
-const { WebSocketServer } = require("ws");
+const { WebSocketServer, WebSocket } = require("ws");
 
 const app = express();
 app.use(express.static("public"));
 
 const server = http.createServer(app);
-
-// Attaching ws to the HTTP server means a normal HTTP request arrives first,
-// and ws upgrades it to a WebSocket when it sees the "Upgrade: websocket" header.
 const wss = new WebSocketServer({ server });
 
-wss.on("connection", (socket, req) => {
-  console.log("client connected from", req.socket.remoteAddress);
+let nextId = 1;
+
+wss.on("connection", (socket) => {
+  const id = nextId++;
+  console.log(`user ${id} connected (${wss.clients.size} online)`);
 
   socket.on("message", (data) => {
-    // data arrives as a Buffer, so convert it to text
     const text = data.toString();
-    console.log("received:", text);
-    socket.send(`echo: ${text}`);
+    console.log(`user ${id}: ${text}`);
+
+    for (const client of wss.clients) {
+      if (client !== socket && client.readyState === WebSocket.OPEN) {
+        client.send(`user ${id}: ${text}`);
+      }
+    }
   });
 
-  socket.on("close", (code, reason) => {
-    console.log("client disconnected, code", code, reason.toString());
+  socket.on("close", () => {
+    console.log(`user ${id} disconnected (${wss.clients.size} online)`);
   });
 });
 

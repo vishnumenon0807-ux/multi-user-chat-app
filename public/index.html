@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>WebSocket echo</title>
+</head>
+<body>
+  <p>Status: <span id="status">connecting...</span></p>
+
+  <form id="form">
+    <input id="input" autocomplete="off" placeholder="Type a message">
+    <button>Send</button>
+  </form>
+
+  <ul id="log"></ul>
+
+  <script>
+    const status = document.getElementById("status");
+    const log = document.getElementById("log");
+    const form = document.getElementById("form");
+    const input = document.getElementById("input");
+
+    // Same host and port as the page, but ws:// instead of http://
+    const ws = new WebSocket(`ws://${location.host}`);
+
+    ws.addEventListener("open", () => {
+      status.textContent = "connected";
+    });
+
+    ws.addEventListener("close", (e) => {
+      status.textContent = `disconnected (code ${e.code})`;
+    });
+
+    ws.addEventListener("message", (e) => {
+      addLine(e.data);
+    });
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!input.value) return;
+      ws.send(input.value);
+      addLine("you: " + input.value);
+      input.value = "";
+    });
+
+    function addLine(text) {
+      const li = document.createElement("li");
+      // textContent, not innerHTML, so a message can't inject HTML into the page
+      li.textContent = text;
+      log.appendChild(li);
+    }
+  </script>
+</body>
+</html>

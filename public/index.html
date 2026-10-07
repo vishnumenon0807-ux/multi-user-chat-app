@@ -13,6 +13,7 @@
     #online { width: 150px; }
     #typing { color: #777; height: 1.2em; font-size: 0.9em; margin: 6px 0; }
     #join-error { color: #c00; }
+    .offline { color: #c00; }
   </style>
 </head>
 <body>
@@ -20,7 +21,7 @@
 
   <form id="join-form">
     <input id="name" autocomplete="off" placeholder="Your name" maxlength="20">
-    <button>Join</button>
+    <button id="join-btn" disabled>Join</button>
     <p id="join-error"></p>
   </form>
 
@@ -35,40 +36,79 @@
     <div id="typing"></div>
     <form id="msg-form">
       <input id="msg" autocomplete="off" placeholder="Type a message">
-      <button>Send</button>
+      <button id="send-btn">Send</button>
     </form>
   </div>
 
   <script>
     const $ = (id) => document.getElementById(id);
-    const ws = new WebSocket(`ws://${location.host}`);
 
-    let myName = null;         // set once the server confirms the join
-    const typers = new Set();  // names of people currently typing
+    // A random ID for this tab, so after a reconnect the server can tell
+    // "the same tab coming back" from "someone else using my name".
+    // crypto.randomUUID() would be neater, but browsers only allow it on https or
+    // localhost, and friends on your Wi-Fi connect over plain http://192.168...
+    const sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      (b) => b.toString(16).padStart(2, "0")).join("");
 
-    function send(msg) {
-      ws.send(JSON.stringify(msg));
+    // wss:// on https pages (tunnels, hosting), ws:// on plain http
+    const protocol = location.protocol === "https:" ? "wss" : "ws";
+    const url = `${protocol}://${location.host}`;
+
+    let ws = null;
+    let attempts = 0;          // failed reconnects in a row
+    let myName = null;         // kept across reconnects so we can rejoin
+    let joined = false;        // true only while this connection has joined
+    const typers = new Set();
+
+    // ---------- Connection ----------
+    function connect() {
+      ws = new WebSocket(url);
+
+      ws.addEventListener("open", () => {
+        attempts = 0;
+        setStatus("connected");
+        setOnline(true);
+        // We were in the chat before the drop: rejoin with the same name
+        if (myName) send({ type: "join", name: myName, sessionId });
+      });
+
+      ws.addEventListener("close", (e) => {
+        joined = false;
+        setOnline(false);
+        stopTyping(false);
+        typers.clear();
+        renderTyping();
+
+        // 1 s, 2 s, 4 s, 8 s, then 10 s max, plus up to 1 s of randomness
+        // so 50 clients don't all hit a restarted server in the same instant
+        const delay = Math.min(1000 * 2 ** attempts, 10000) + Math.random() * 1000;
+        attempts++;
+        setStatus(`disconnected (code ${e.code}), retrying in ${Math.round(delay / 1000)}s...`, true);
+        setTimeout(connect, delay);
+      });
+
+      ws.addEventListener("message", (e) => handleMessage(JSON.parse(e.data)));
     }
 
-    ws.addEventListener("open", () => {
-      $("status").textContent = "connected";
-    });
+    function send(msg) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(msg));
+        return true;
+      }
+      return false;
+    }
 
-    ws.addEventListener("close", (e) => {
-      $("status").textContent = `disconnected (code ${e.code})`;
-    });
-
-    // Every message from the server is JSON with a "type" field
-    ws.addEventListener("message", (e) => {
-      const msg = JSON.parse(e.data);
-
+    // ---------- Messages from the server ----------
+    function handleMessage(msg) {
       switch (msg.type) {
-        case "joined":
+        case "joined": {
+          const wasRejoin = myName !== null;
           myName = msg.name;
-          $("join-form").style.display = "none";
-          $("chat").style.display = "block";
-          $("msg").focus();
+          joined = true;
+          showChat();
+          if (wasRejoin) addSystem("Reconnected");
           break;
+        }
 
         case "chat":
           typers.delete(msg.from);
@@ -91,11 +131,18 @@
           break;
 
         case "error":
-          if (myName) addSystem("Error: " + msg.text);
-          else $("join-error").textContent = msg.text;
+          if (joined) {
+            addSystem("Error: " + msg.text);
+          } else {
+            // A join failed. If it was an automatic rejoin (someone took our name
+            // while we were offline), send the user back to the name form.
+            myName = null;
+            showJoinForm();
+            $("join-error").textContent = msg.text;
+          }
           break;
       }
-    });
+    }
 
     // ---------- Joining ----------
     $("join-form").addEventListener("submit", (e) => {
@@ -103,8 +150,7 @@
       const name = $("name").value.trim();
       if (!name) return;
       $("join-error").textContent = "";
-      send({ type: "join", name });
-      // Don't switch screens yet: wait for the server's "joined" reply
+      send({ type: "join", name, sessionId });
     });
 
     // ---------- Typing indicator ----------
@@ -112,20 +158,16 @@
     let amTyping = false;
 
     $("msg").addEventListener("input", () => {
-      if (!amTyping) {
-        amTyping = true;
-        send({ type: "typing", typing: true });
-      }
-      // Restart the countdown on every keystroke; 1.5 s of no typing = stopped
+      if (!amTyping && send({ type: "typing", typing: true })) amTyping = true;
       clearTimeout(typingTimer);
       typingTimer = setTimeout(stopTyping, 1500);
     });
 
-    function stopTyping() {
+    function stopTyping(notify = true) {
       clearTimeout(typingTimer);
       if (amTyping) {
         amTyping = false;
-        send({ type: "typing", typing: false });
+        if (notify) send({ type: "typing", typing: false });
       }
     }
 
@@ -135,23 +177,41 @@
       const text = $("msg").value.trim();
       if (!text) return;
       stopTyping();
-      send({ type: "chat", text });
+      if (!send({ type: "chat", text })) return; // offline: keep the text in the box
       addLine("you", text, Date.now());
       $("msg").value = "";
     });
 
-    // ---------- Rendering ----------
+    // ---------- UI helpers ----------
+    function setStatus(text, offline = false) {
+      $("status").textContent = text;
+      $("status").className = offline ? "offline" : "";
+    }
+
+    // Disable sending while there's no connection
+    function setOnline(online) {
+      $("join-btn").disabled = !online;
+      $("send-btn").disabled = !online;
+    }
+
+    function showChat() {
+      $("join-form").style.display = "none";
+      $("chat").style.display = "block";
+      $("msg").focus();
+    }
+
+    function showJoinForm() {
+      $("chat").style.display = "none";
+      $("join-form").style.display = "block";
+    }
+
     function addLine(from, text, time) {
       const li = document.createElement("li");
-
       const t = document.createElement("span");
       t.className = "time";
       t.textContent = new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-
       const who = document.createElement("strong");
       who.textContent = from + ": ";
-
-      // append() turns a plain string into a text node, so the message can't inject HTML
       li.append(t, who, text);
       appendToLog(li);
     }
@@ -166,7 +226,7 @@
     function appendToLog(li) {
       const log = $("log");
       log.appendChild(li);
-      log.scrollTop = log.scrollHeight; // keep the newest message in view
+      log.scrollTop = log.scrollHeight;
     }
 
     function renderUsers(users) {
@@ -187,6 +247,8 @@
       else if (names.length > 2) text = "Several people are typing...";
       $("typing").textContent = text;
     }
+
+    connect();
   </script>
 </body>
 </html>

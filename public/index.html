@@ -2,42 +2,46 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Socket.IO chat</title>
-  <style>
-    body { font-family: sans-serif; max-width: 700px; margin: 20px auto; padding: 0 16px; }
-    #chat { display: none; }
-    #main { display: flex; gap: 20px; }
-    #log { flex: 1; list-style: none; margin: 0; padding: 8px; height: 320px; overflow-y: auto; border: 1px solid #ccc; }
-    #log .system { color: #777; font-style: italic; }
-    #log .time { color: #999; font-size: 0.8em; margin-right: 6px; }
-    #online { width: 150px; }
-    #typing { color: #777; height: 1.2em; font-size: 0.9em; margin: 6px 0; }
-    #join-error { color: #c00; }
-    .offline { color: #c00; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <p>Status: <span id="status">connecting...</span></p>
+  <div class="app">
+    <header>
+      <h1>Chat</h1>
+      <span id="status" class="pending">connecting...</span>
+    </header>
 
-  <form id="join-form">
-    <input id="name" autocomplete="off" placeholder="Your name" maxlength="20">
-    <button id="join-btn" disabled>Join</button>
-    <p id="join-error"></p>
-  </form>
-
-  <div id="chat">
-    <div id="main">
-      <ul id="log"></ul>
-      <div id="online">
-        <strong>Online</strong>
-        <ul id="users"></ul>
+    <form id="join-form">
+      <h2>Pick a name</h2>
+      <p class="hint">Everyone in the chat will see it.</p>
+      <div class="row">
+        <input id="name" autocomplete="off" placeholder="Your name" maxlength="20">
+        <button id="join-btn" disabled>Join</button>
       </div>
-    </div>
-    <div id="typing"></div>
-    <form id="msg-form">
-      <input id="msg" autocomplete="off" placeholder="Type a message">
-      <button id="send-btn">Send</button>
+      <p id="join-error"></p>
     </form>
+
+    <div id="chat">
+      <div class="room">
+        <div class="messages">
+          <ul id="log"></ul>
+          <div id="typing"></div>
+        </div>
+        <aside id="online">
+          <h2>Online</h2>
+          <ul id="users"></ul>
+        </aside>
+      </div>
+      <form id="msg-form" class="row">
+        <input id="msg" autocomplete="off" placeholder="Type a message">
+        <button id="send-btn">Send</button>
+      </form>
+    </div>
   </div>
 
   <!-- The Socket.IO server serves its own client library at this path -->
@@ -158,7 +162,7 @@
       $("msg").value = "";
     });
 
-    // ---------- UI helpers (same as stage 4) ----------
+    // ---------- UI helpers ----------
     function setStatus(text, offline = false) {
       $("status").textContent = text;
       $("status").className = offline ? "offline" : "";
@@ -181,13 +185,27 @@
     }
 
     function addLine(from, text, time) {
+      const mine = from === "you";
       const li = document.createElement("li");
-      const t = document.createElement("span");
+      li.className = mine ? "msg mine" : "msg";
+
+      // Your own bubbles don't need a name on them
+      if (!mine) {
+        const who = document.createElement("div");
+        who.className = "who";
+        who.textContent = from;
+        li.append(who);
+      }
+
+      const body = document.createElement("div");
+      body.className = "text";
+      body.textContent = text;
+
+      const t = document.createElement("div");
       t.className = "time";
       t.textContent = new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      const who = document.createElement("strong");
-      who.textContent = from + ": ";
-      li.append(t, who, text);
+
+      li.append(body, t);
       appendToLog(li);
     }
 

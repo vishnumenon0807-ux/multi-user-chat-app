@@ -1,0 +1,205 @@
+/* Colours in one place, so they're easy to change */
+:root {
+  --bg: #e8ede9;       /* page background, also other people's bubbles */
+  --panel: #ffffff;
+  --ink: #1f2b33;      /* main text and the Send button */
+  --muted: #5c6770;    /* times, hints, system messages */
+  --line: #d3dad5;     /* borders */
+  --mine: #ffd84d;     /* your own bubbles */
+  --name: #1d6b66;     /* sender names and focus outline */
+  --online: #2f9e5f;
+  --offline: #c8453b;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.4 "Atkinson Hyperlegible", system-ui, sans-serif;
+}
+
+.app {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+/* ---------- Header ---------- */
+header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 8px; }
+
+/* Status with a coloured dot: grey while connecting, green online, red offline */
+#status { font-size: 14px; color: var(--muted); }
+#status::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: var(--online);
+}
+#status.pending::before { background: var(--muted); }
+#status.offline { color: var(--offline); }
+#status.offline::before { background: var(--offline); }
+
+/* ---------- Panels ---------- */
+#join-form,
+#chat {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+#chat { display: none; } /* hidden until the server confirms the join */
+#join-form { padding: 24px; max-width: 420px; }
+.hint { margin: 0 0 16px; font-size: 14px; color: var(--muted); }
+#join-error { margin: 10px 0 0; min-height: 1.4em; font-size: 14px; color: var(--offline); }
+
+/* Messages on the left, online list on the right */
+.room {
+  display: grid;
+  grid-template-columns: 1fr 170px;
+}
+
+.messages { border-right: 1px solid var(--line); }
+
+/* ---------- Message log ---------- */
+#log {
+  list-style: none;
+  margin: 0;
+  padding: 16px;
+  height: 55vh;
+  min-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Shown only while the list has no messages */
+#log:empty::before {
+  content: "No messages yet. Say hi.";
+  margin: auto;
+  color: var(--muted);
+}
+
+.msg {
+  align-self: flex-start;
+  max-width: 75%;
+  padding: 8px 12px;
+  background: var(--bg);
+  border-radius: 14px 14px 14px 4px;
+}
+
+.msg.mine {
+  align-self: flex-end;
+  background: var(--mine);
+  border-radius: 14px 14px 4px 14px;
+}
+
+.msg .who { font-size: 14px; font-weight: 700; color: var(--name); }
+.msg .text { overflow-wrap: anywhere; } /* long links or words wrap instead of overflowing */
+.msg .time { margin-top: 2px; font-size: 12px; text-align: right; color: var(--muted); }
+.msg.mine .time { color: #6b5a12; } /* darker so it stays readable on yellow */
+
+.system {
+  align-self: center;
+  padding: 2px 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+#typing {
+  height: 28px;
+  padding: 0 16px;
+  font-size: 14px;
+  font-style: italic;
+  color: var(--muted);
+}
+
+/* ---------- Online list ---------- */
+#online { padding: 16px; }
+#users { list-style: none; margin: 0; padding: 0; }
+#users li { padding: 3px 0; }
+#users li::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 8px;
+  background: var(--online);
+}
+
+/* ---------- Inputs and buttons ---------- */
+.row { display: flex; gap: 8px; }
+#msg-form { padding: 12px; border-top: 1px solid var(--line); }
+
+input {
+  flex: 1;
+  min-width: 0; /* lets the input shrink on narrow screens */
+  padding: 10px 14px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+button {
+  padding: 10px 18px;
+  font: inherit;
+  font-weight: 700;
+  color: #fff;
+  background: var(--ink);
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+button:disabled {
+  color: var(--muted);
+  background: var(--line);
+  cursor: not-allowed;
+}
+
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--name);
+  outline-offset: 2px;
+}
+
+/* ---------- Phones ---------- */
+@media (max-width: 600px) {
+  .app { padding: 10px; }
+  .room { grid-template-columns: 1fr; }
+  .messages { border-right: 0; }
+
+  /* Online list becomes a strip above the messages */
+  #online {
+    order: -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    padding: 10px 16px;
+    font-size: 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  #online h2 { margin: 0; font-size: 14px; }
+  #users { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+
+  #log { height: 60vh; }
+  .msg { max-width: 85%; }
+}

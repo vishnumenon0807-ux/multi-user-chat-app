@@ -1,8 +1,11 @@
-// Stage 3: JSON messages, usernames, online list, typing indicator
+// Stage 4: heartbeats and reconnect-safe joins
 const express = require("express");
 const http = require("http");
 const path = require("path");
 const { WebSocketServer, WebSocket } = require("ws");
+
+// 10 s so you can watch it happen. Real apps use 25-30 s.
+const HEARTBEAT_MS = 10000;
 
 const app = express();
 app.use(express.static(path.join(__dirname, "public")));
@@ -10,7 +13,7 @@ app.use(express.static(path.join(__dirname, "public")));
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
-// socket -> username, only for clients that have joined
+// socket -> { name, sessionId }, only for clients that have joined
 const users = new Map();
 
 function send(socket, msg) {
@@ -19,20 +22,36 @@ function send(socket, msg) {
   }
 }
 
-// Send to every joined user, optionally skipping one socket
 function broadcast(msg, except) {
   for (const client of users.keys()) {
     if (client !== except) send(client, msg);
   }
 }
 
+function userNames() {
+  return [...users.values()].map((u) => u.name);
+}
+
 function broadcastUserList() {
-  broadcast({ type: "users", users: [...users.values()] });
+  broadcast({ type: "users", users: userNames() });
+}
+
+function findByName(name) {
+  for (const [socket, user] of users) {
+    if (user.name.toLowerCase() === name.toLowerCase()) return socket;
+  }
+  return null;
 }
 
 wss.on("connection", (socket) => {
+  // ---------- Heartbeat, part 1 ----------
+  // Browsers answer a ping with a pong automatically. Your page's JS never sees either.
+  socket.isAlive = true;
+  socket.on("pong", () => {
+    socket.isAlive = true;
+  });
+
   socket.on("message", (data) => {
-    // Anyone can send anything, so never trust the input
     let msg;
     try {
       msg = JSON.parse(data.toString());
@@ -40,32 +59,46 @@ wss.on("connection", (socket) => {
       return send(socket, { type: "error", text: "Messages must be JSON" });
     }
 
-    // Until a client has joined, the only thing it can do is join
     if (!users.has(socket)) {
       if (msg.type !== "join") {
         return send(socket, { type: "error", text: "Join first" });
       }
 
       const name = String(msg.name || "").trim().slice(0, 20);
+      const sessionId = String(msg.sessionId || "").slice(0, 64);
       if (!name) {
         return send(socket, { type: "error", text: "Name can't be empty" });
       }
 
-      const taken = [...users.values()].some((n) => n.toLowerCase() === name.toLowerCase());
-      if (taken) {
-        return send(socket, { type: "error", text: "That name is taken" });
+      const oldSocket = findByName(name);
+      if (oldSocket) {
+        // Someone else really has this name
+        if (!sessionId || users.get(oldSocket).sessionId !== sessionId) {
+          return send(socket, { type: "error", text: "That name is taken" });
+        }
+
+        // Same tab coming back before the heartbeat noticed its old connection died.
+        // Delete the old socket first, so its close handler finds nothing to announce.
+        users.delete(oldSocket);
+        oldSocket.terminate();
+
+        users.set(socket, { name, sessionId });
+        console.log(`${name} resumed (${users.size} online)`);
+        send(socket, { type: "joined", name });
+        send(socket, { type: "users", users: userNames() });
+        broadcast({ type: "typing", from: name, typing: false }, socket);
+        return; // nobody else needs to hear about it
       }
 
-      users.set(socket, name);
+      users.set(socket, { name, sessionId });
       console.log(`${name} joined (${users.size} online)`);
-
-      send(socket, { type: "joined", name });                     // confirm to the new user
-      broadcast({ type: "system", text: `${name} joined` }, socket); // tell everyone else
-      broadcastUserList();                                          // everyone gets the new list
+      send(socket, { type: "joined", name });
+      broadcast({ type: "system", text: `${name} joined` }, socket);
+      broadcastUserList();
       return;
     }
 
-    const name = users.get(socket);
+    const { name } = users.get(socket);
 
     switch (msg.type) {
       case "chat": {
@@ -84,19 +117,37 @@ wss.on("connection", (socket) => {
     }
   });
 
-  socket.on("close", () => {
-    const name = users.get(socket);
-    if (!name) return; // closed before joining, nothing to announce
+  socket.on("close", (code) => {
+    const user = users.get(socket);
+    if (!user) return;
 
     users.delete(socket);
-    console.log(`${name} left (${users.size} online)`);
+    console.log(`${user.name} left, code ${code} (${users.size} online)`);
 
-    broadcast({ type: "typing", from: name, typing: false }); // clear their typing indicator
-    broadcast({ type: "system", text: `${name} left` });
+    broadcast({ type: "typing", from: user.name, typing: false });
+    broadcast({ type: "system", text: `${user.name} left` });
     broadcastUserList();
   });
 });
 
-server.listen(3000, () => {
-  console.log("open http://localhost:3000");
+// ---------- Heartbeat, part 2 ----------
+// Every interval: anyone who didn't answer the last ping is dead. Ping everyone else.
+const heartbeat = setInterval(() => {
+  for (const socket of wss.clients) {
+    if (!socket.isAlive) {
+      const name = users.get(socket)?.name ?? "(not joined)";
+      console.log(`no pong from ${name}, terminating`);
+      socket.terminate(); // emits "close", so the normal cleanup above runs
+      continue;
+    }
+    socket.isAlive = false;
+    socket.ping();
+  }
+}, HEARTBEAT_MS);
+
+wss.on("close", () => clearInterval(heartbeat));
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => {
+  console.log(`open http://localhost:${PORT}`);
 });

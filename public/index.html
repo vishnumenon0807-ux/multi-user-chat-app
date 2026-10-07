@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>WebSocket chat</title>
+  <title>Socket.IO chat</title>
   <style>
     body { font-family: sans-serif; max-width: 700px; margin: 20px auto; padding: 0 16px; }
     #chat { display: none; }
@@ -40,117 +40,88 @@
     </form>
   </div>
 
+  <!-- The Socket.IO server serves its own client library at this path -->
+  <script src="/socket.io/socket.io.js"></script>
   <script>
     const $ = (id) => document.getElementById(id);
 
-    // A random ID for this tab, so after a reconnect the server can tell
-    // "the same tab coming back" from "someone else using my name".
-    // crypto.randomUUID() would be neater, but browsers only allow it on https or
-    // localhost, and friends on your Wi-Fi connect over plain http://192.168...
     const sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
       (b) => b.toString(16).padStart(2, "0")).join("");
 
-    // wss:// on https pages (tunnels, hosting), ws:// on plain http
-    const protocol = location.protocol === "https:" ? "wss" : "ws";
-    const url = `${protocol}://${location.host}`;
+    // No URL: connects to the server that sent this page, picking ws or wss itself.
+    // Reconnecting with backoff and answering heartbeats are both built in.
+    const socket = io({ auth: { sessionId } });
 
-    let ws = null;
-    let attempts = 0;          // failed reconnects in a row
-    let myName = null;         // kept across reconnects so we can rejoin
-    let joined = false;        // true only while this connection has joined
+    let myName = null;
+    let joined = false;
     const typers = new Set();
 
     // ---------- Connection ----------
-    function connect() {
-      ws = new WebSocket(url);
+    // "connect" fires on the first connection and again after every reconnect
+    socket.on("connect", () => {
+      setStatus("connected");
+      setOnline(true);
+      if (myName) join(myName, true);
+    });
 
-      ws.addEventListener("open", () => {
-        attempts = 0;
-        setStatus("connected");
-        setOnline(true);
-        // We were in the chat before the drop: rejoin with the same name
-        if (myName) send({ type: "join", name: myName, sessionId });
-      });
+    socket.on("disconnect", (reason) => {
+      joined = false;
+      setOnline(false);
+      stopTyping(false);
+      typers.clear();
+      renderTyping();
+      setStatus(`disconnected (${reason}), reconnecting...`, true);
+    });
 
-      ws.addEventListener("close", (e) => {
-        joined = false;
-        setOnline(false);
-        stopTyping(false);
-        typers.clear();
-        renderTyping();
+    // socket.io is the Manager underneath, which owns the reconnect loop
+    socket.io.on("reconnect_attempt", (n) => {
+      setStatus(`reconnecting (attempt ${n})...`, true);
+    });
 
-        // 1 s, 2 s, 4 s, 8 s, then 10 s max, plus up to 1 s of randomness
-        // so 50 clients don't all hit a restarted server in the same instant
-        const delay = Math.min(1000 * 2 ** attempts, 10000) + Math.random() * 1000;
-        attempts++;
-        setStatus(`disconnected (code ${e.code}), retrying in ${Math.round(delay / 1000)}s...`, true);
-        setTimeout(connect, delay);
-      });
+    // ---------- Events from the server ----------
+    // One handler per event name, where stage 4 had one switch on msg.type
+    socket.on("chat", ({ from, text, time }) => {
+      typers.delete(from);
+      renderTyping();
+      addLine(from, text, time);
+    });
 
-      ws.addEventListener("message", (e) => handleMessage(JSON.parse(e.data)));
-    }
+    socket.on("system", (text) => addSystem(text));
 
-    function send(msg) {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(msg));
-        return true;
-      }
-      return false;
-    }
+    socket.on("users", (names) => renderUsers(names));
 
-    // ---------- Messages from the server ----------
-    function handleMessage(msg) {
-      switch (msg.type) {
-        case "joined": {
-          const wasRejoin = myName !== null;
-          myName = msg.name;
-          joined = true;
-          showChat();
-          if (wasRejoin) addSystem("Reconnected");
-          break;
-        }
-
-        case "chat":
-          typers.delete(msg.from);
-          renderTyping();
-          addLine(msg.from, msg.text, msg.time);
-          break;
-
-        case "system":
-          addSystem(msg.text);
-          break;
-
-        case "users":
-          renderUsers(msg.users);
-          break;
-
-        case "typing":
-          if (msg.typing) typers.add(msg.from);
-          else typers.delete(msg.from);
-          renderTyping();
-          break;
-
-        case "error":
-          if (joined) {
-            addSystem("Error: " + msg.text);
-          } else {
-            // A join failed. If it was an automatic rejoin (someone took our name
-            // while we were offline), send the user back to the name form.
-            myName = null;
-            showJoinForm();
-            $("join-error").textContent = msg.text;
-          }
-          break;
-      }
-    }
+    socket.on("typing", ({ from, typing }) => {
+      if (typing) typers.add(from);
+      else typers.delete(from);
+      renderTyping();
+    });
 
     // ---------- Joining ----------
+    // The last argument is the acknowledgement: the server calls it with its answer,
+    // so there's no separate "joined" or "error" message to match up
+    function join(name, isRejoin = false) {
+      socket.emit("join", name, (res) => {
+        if (!res.ok) {
+          myName = null;
+          joined = false;
+          showJoinForm();
+          $("join-error").textContent = res.error;
+          return;
+        }
+        myName = res.name;
+        joined = true;
+        showChat();
+        renderUsers(res.users);
+        if (isRejoin) addSystem("Reconnected");
+      });
+    }
+
     $("join-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const name = $("name").value.trim();
-      if (!name) return;
+      if (!name || !socket.connected) return;
       $("join-error").textContent = "";
-      send({ type: "join", name, sessionId });
+      join(name);
     });
 
     // ---------- Typing indicator ----------
@@ -158,7 +129,10 @@
     let amTyping = false;
 
     $("msg").addEventListener("input", () => {
-      if (!amTyping && send({ type: "typing", typing: true })) amTyping = true;
+      if (!amTyping && joined) {
+        amTyping = true;
+        socket.volatile.emit("typing", true);
+      }
       clearTimeout(typingTimer);
       typingTimer = setTimeout(stopTyping, 1500);
     });
@@ -167,7 +141,7 @@
       clearTimeout(typingTimer);
       if (amTyping) {
         amTyping = false;
-        if (notify) send({ type: "typing", typing: false });
+        if (notify) socket.volatile.emit("typing", false);
       }
     }
 
@@ -175,20 +149,21 @@
     $("msg-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const text = $("msg").value.trim();
-      if (!text) return;
+      // Socket.IO would queue this while offline and send it on reconnect,
+      // but it would arrive before our rejoin and be ignored. So don't send offline.
+      if (!text || !joined) return;
       stopTyping();
-      if (!send({ type: "chat", text })) return; // offline: keep the text in the box
+      socket.emit("chat", text);
       addLine("you", text, Date.now());
       $("msg").value = "";
     });
 
-    // ---------- UI helpers ----------
+    // ---------- UI helpers (same as stage 4) ----------
     function setStatus(text, offline = false) {
       $("status").textContent = text;
       $("status").className = offline ? "offline" : "";
     }
 
-    // Disable sending while there's no connection
     function setOnline(online) {
       $("join-btn").disabled = !online;
       $("send-btn").disabled = !online;
@@ -247,8 +222,6 @@
       else if (names.length > 2) text = "Several people are typing...";
       $("typing").textContent = text;
     }
-
-    connect();
   </script>
 </body>
 </html>

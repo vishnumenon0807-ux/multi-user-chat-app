@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chat-app
+spec:
+  # One replica on purpose: the user list lives in the server's memory,
+  # so two pods would not see each other's users or messages.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chat-app
+  template:
+    metadata:
+      labels:
+        app: chat-app
+    spec:
+      containers:
+        - name: chat-app
+          image: chat-app:1.0
+          # Use the image built on this machine, don't pull from Docker Hub
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          # Kubernetes sends traffic only once the page loads
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          # Kubernetes restarts the container if it stops answering
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
